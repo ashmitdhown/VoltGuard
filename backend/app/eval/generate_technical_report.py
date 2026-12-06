@@ -241,6 +241,11 @@ def generate_technical_report(output_path: Path) -> Path:
     pdf.bullet("Linear vs. AC Optimal Power Flow: The HiGHS LP model captures active power (kW) and energy balance (kWh) cleanly; extending to AC reactive power (kVAR) and voltage-drop constraints would support radial distribution feeders.")
     pdf.bullet("Persistent Checkpointing: Switching LangGraph's MemorySaver to PostgresSaver/SqliteSaver enables multi-day outage survival across server restarts.")
 
+    pdf.section("8. Acknowledgements & External Resources")
+    pdf.bullet("Model & Inference: OpenAI openai/gpt-oss-120b open-weight MoE model via Groq Cloud API (with optional OpenAI-compatible runtime override).")
+    pdf.bullet("Core Frameworks & Libraries: LangGraph, LangChain Core, LangChain-Groq, FastAPI, Uvicorn, Pydantic, SciPy (HiGHS LP), NumPy, scikit-learn, rank-bm25, fpdf2, React 18, Vite, and Lucide Icons.")
+    pdf.bullet("Domain Knowledge Base: Synthetic Oakridge Municipal SOP corpus (SOP-01..SOP-05) created for this application, aligned with IEEE C57.91 transformer thermal derating principles.")
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
     pdf.output(str(output_path))
     return output_path

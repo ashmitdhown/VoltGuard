@@ -5,7 +5,7 @@ import re
 from typing import Any
 
 import httpx
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_groq import ChatGroq
 
 from app.config import get_settings
@@ -134,3 +134,54 @@ class VoltGuardLLM:
             return fallback_dict, "FALLBACK_JSON_TYPE"
         except Exception as exc:
             return fallback_dict, f"FALLBACK_AFTER_ERROR:{type(exc).__name__}"
+
+    def run_tool_calling_loop(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        tools: list[Any],
+        max_rounds: int = 4,
+    ) -> dict[str, Any]:
+        """
+        Let the LLM dynamically decide which tools to invoke and with what arguments
+        via LangChain bind_tools(). Returns captured tool calls & final text.
+        """
+        if self.offline or self._groq_client is None:
+            return {"used_tool_calling": False, "calls": [], "final_text": ""}
+
+        tool_map = {t.name: t for t in tools}
+        bound = self._groq_client.bind_tools(tools)
+        history: list[Any] = [
+            SystemMessage(content=system_prompt),
+            HumanMessage(content=user_prompt),
+        ]
+        executed: list[dict[str, Any]] = []
+
+        try:
+            for _ in range(max_rounds):
+                ai_msg = bound.invoke(history)
+                history.append(ai_msg)
+                tool_calls = getattr(ai_msg, "tool_calls", None) or []
+                if not tool_calls:
+                    raw = ai_msg.content if isinstance(ai_msg.content, str) else str(ai_msg.content)
+                    clean = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).replace("**", "").strip()
+                    return {"used_tool_calling": len(executed) > 0, "calls": executed, "final_text": clean}
+
+                for tc in tool_calls:
+                    tname = tc.get("name", "")
+                    targs = tc.get("args", {}) or {}
+                    tc_id = tc.get("id", tname)
+                    fn = tool_map.get(tname)
+                    if fn is None:
+                        result: Any = {"error": f"Unknown tool: {tname}"}
+                    else:
+                        try:
+                            result = fn.invoke(targs)
+                        except Exception as exc:
+                            result = {"error": str(exc)}
+                    executed.append({"tool_name": tname, "args": targs, "result": result})
+                    history.append(ToolMessage(content=json.dumps(result, default=str)[:4000], tool_call_id=tc_id))
+        except Exception as exc:
+            return {"used_tool_calling": len(executed) > 0, "calls": executed, "error": str(exc), "final_text": ""}
+
+        return {"used_tool_calling": len(executed) > 0, "calls": executed, "final_text": ""}

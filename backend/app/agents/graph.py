@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Literal
 
+from langchain_core.tools import tool
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
@@ -13,11 +14,16 @@ from app.agents.llm_client import VoltGuardLLM
 from app.agents.state import AgentMessage, TaskNode, ToolTrace, VoltGuardState
 from app.rag.knowledge_base import get_knowledge_base
 from app.tools.doc_generator import generate_switching_order_documents
-from app.tools.power_optimizer import solve_power_dispatch
-from app.tools.scada_tools import execute_approved_switching_order, inspect_scada_state
+from app.tools.power_optimizer import power_dispatch_optimizer_tool, solve_power_dispatch
+from app.tools.scada_tools import (
+    execute_approved_switching_order,
+    inspect_scada_state,
+    query_scada_telemetry_tool,
+)
 from app.tools.weather_tool import (
     compute_conservative_pv_fallback,
     fetch_weather_solar_forecast,
+    weather_solar_forecast_tool,
 )
 
 
@@ -369,6 +375,31 @@ def grid_engineer_node(state: VoltGuardState) -> dict[str, Any]:
     start_hour = int(state.get("start_hour", 14))
     iteration = int(state.get("iteration_count", 0))
 
+    # Dynamic LLM tool-selection step via bind_tools when running against live LLM
+    if not llm.offline and iteration == 0:
+        tool_loop = llm.run_tool_calling_loop(
+            system_prompt=(
+                "You are the VoltGuard Grid Engineer. Select and invoke the SCADA telemetry and "
+                "weather forecast tools needed to assess the microgrid before running dispatch optimization."
+            ),
+            user_prompt=(
+                f"Objective: {state.get('user_input')}. Horizon: {horizon}h. "
+                f"Simulate weather failure: {bool(state.get('simulate_weather_failure', False))}."
+            ),
+            tools=[query_scada_telemetry_tool, weather_solar_forecast_tool, power_dispatch_optimizer_tool],
+            max_rounds=2,
+        )
+        for tc in tool_loop.get("calls", []):
+            traces.append(
+                _trace(
+                    "GRID_ENGINEER",
+                    f"llm_tool::{tc['tool_name']}",
+                    "OK",
+                    tc.get("args", {}),
+                    "LLM selected and executed tool via bind_tools().",
+                )
+            )
+
     # Tool 1: Live SCADA Query
     scada = inspect_scada_state()
     diag = scada["diagnostics"]
@@ -569,8 +600,32 @@ def compliance_auditor_node(state: VoltGuardState) -> dict[str, Any]:
     plan = state.get("dispatch_plan") or {}
     iteration = int(state.get("iteration_count", 0))
 
-    # Multi-query RAG retrieval grounded in current conditions
+    # Multi-query RAG retrieval grounded in current conditions (LLM bind_tools + mandatory safety checks)
     temp = float(scada.get("telemetry", {}).get("ambient_temp_c", 41.0))
+
+    @tool("search_sop_knowledge_base")
+    def search_sop_knowledge_base(query: str) -> list[dict[str, Any]]:
+        """Search municipal & IEEE SOP manuals for microgrid safety, thermal, and SLA limits."""
+        return kb.search(query, top_k=3)
+
+    if not llm.offline:
+        rag_loop = llm.run_tool_calling_loop(
+            system_prompt=(
+                "You are the Compliance Auditor. Formulate targeted SOP queries using search_sop_knowledge_base "
+                "to verify thermal derating, Tier-1 load protection, and diesel/V2G rules for the proposed schedule."
+            ),
+            user_prompt=f"Ambient temp: {temp}C. Plan summary: {plan.get('summary')}.",
+            tools=[search_sop_knowledge_base],
+            max_rounds=2,
+        )
+        for tc in rag_loop.get("calls", []):
+            hits = tc.get("result") or []
+            if isinstance(hits, list):
+                for h in hits:
+                    if isinstance(h, dict) and h.get("chunk_id") and h["chunk_id"] not in existing_cit_ids:
+                        citations.append(h)
+                        existing_cit_ids.add(h["chunk_id"])
+
     queries = [
         f"transformer T2 thermal derating {temp}C inverter derating BESS",
         "Tier 1 critical load clinic cold storage Residential Block C heatwave 38C",

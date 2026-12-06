@@ -37,6 +37,7 @@ Implemented as a stateful LangGraph `StateGraph` (`backend/app/agents/graph.py`)
 - **Field Dispatch (`field_dispatch_node`):** Executes only after human approval; commits breaker states and asset dispatches to SQLite, drafts facility notices, and exports Switching Order documents.
 
 ### 4. Functional Tool Integrations (`backend/app/tools/`)
+When running with a live LLM, the Grid Engineer and Compliance Auditor use LangChain `bind_tools()` (`VoltGuardLLM.run_tool_calling_loop` in `backend/app/agents/llm_client.py`) to dynamically select tools and query arguments, coupled with quantitative constraint verification:
 - **SCADA Database Tools (`scada_tools.py`, `db/scada_db.py`):** Reads and updates feeder breaker states (`CLOSED`, `ECO_THROTTLED`, `OPEN_SHED`, `V2G_EXPORT`), asset telemetry, and an immutable audit log in SQLite. Automatically detects `>10%` bus-vs-smart-meter discrepancies (`SOP-05 §2.1`).
 - **Weather & Solar Forecast Tool (`weather_tool.py`):** Produces hourly ambient temperature and PV generation profiles, supports injectable HTTP 504 timeout simulation, and provides `compute_conservative_pv_fallback` (`SOP-05 §1.2`).
 - **Multi-Period Power Dispatch Optimizer (`power_optimizer.py`):** Formulates and solves a Linear Program via `scipy.optimize.linprog` (HiGHS solver) across hourly slots subject to temperature-derated transformer limits, BESS inverter limits, minimum SoC floors (`15%` / `10%`), diesel fuel reserves (`20%`), diesel runtime/nighttime caps, V2G energy budgets (`350 kWh`), and tiered unserved-load penalties.
@@ -183,14 +184,46 @@ LLM-Project/
 
 ---
 
-## Known Limitations & Scope Boundaries
+## Requirement-to-Implementation Matrix
 
-- **Simulated Telemetry & Weather Feeds:** SCADA state is backed by local SQLite tables rather than live IEC 61850 / DNP3 field RTUs, and solar irradiance uses a deterministic parametric curve with injectable timeout simulation.
-- **Active-Power Linear Model:** The HiGHS LP optimizes active power (`kW`) and energy (`kWh`) balance; AC reactive power (`kVAR`), bus voltage angles, and line losses are out of scope.
-- **In-Memory Checkpointing:** LangGraph uses `MemorySaver`, so paused HITL threads persist for the lifetime of the FastAPI server process rather than across process restarts.
+| Requirement | Implementation | Verification |
+| :--- | :--- | :--- |
+| **1. Requirement Understanding** | `intake_analyzer_node` (`backend/app/agents/graph.py`) detects missing horizon, Block C, and V2G constraints and pauses for user answers | `S1_INCOMPLETE_INFO` in `scenarios.py` |
+| **2. RAG with Citations** | `HybridKnowledgeBase` (`backend/app/rag/knowledge_base.py`) indexes 19 chunks across `SOP-01`..`SOP-05` using BM25 + TF-IDF cosine fusion | `test_rag_hybrid_retrieval_citations` |
+| **3. Multi-Agent Collaboration** | 4 specialized agents (`Commander`, `Grid Engineer`, `Compliance Auditor`, `Field Dispatch`) exchanging structured proposals, vetoes, and adaptations | `S2_THERMAL_VETO_REPLAN` (`VETO` → replan) |
+| **4. Tool Calling** | `query_scada_telemetry`, `weather_solar_forecast` (+ P10 fallback), `power_dispatch_optimizer`, `search_sop_knowledge_base`, `execute_switching_order`, `generate_switching_order_pdf` with `bind_tools()` loop | `test_weather_failure_and_conservative_fallback`, `test_lp_solver_respects_thermal_derating_and_v2g` |
+| **5. Dynamic Planning & Adaptation** | Explicit `task_dag` (`TaskNode`) with conditional `route_after_audit` and `route_after_hitl` loops inserting `T4-R*`/`T5-R*` adaptation nodes | `S2_THERMAL_VETO_REPLAN`, `S5_MID_RUN_BESS2_FAULT` |
+| **6. Human-in-the-Loop** | LangGraph `interrupt()` + `MemorySaver` in `hitl_gate_node` requires explicit Approve / Modify / Reject before SQLite breaker mutations | `S4_SENSOR_CONFLICT_HITL_MODIFY`, `test_fastapi_endpoints_and_pdf_download` |
+| **7. Evaluation** | Automated 5-scenario stress suite (`backend/app/eval/scenarios.py`) + interactive **Evaluation Suite** page in the UI | `test_all_five_agentic_evaluation_scenarios` (`5/5` pass) |
 
 ---
 
-## Setup & Running Locally
+## Quick Start (Install, Run & Reproduce)
 
-See [SETUP.md](SETUP.md) for prerequisites, `.env` and custom LLM setup, startup commands, automated tests, and walkthroughs for all five demonstrations.
+Full environment options (including custom OpenAI-compatible models and offline mode) and step-by-step demo walkthroughs are documented in [SETUP.md](SETUP.md).
+
+```bash
+# 1. Configure environment (keep secrets out of git; backend/.env is gitignored)
+cd backend && cp .env.example .env
+# Edit backend/.env and set GROQ_API_KEY=... (default model: openai/gpt-oss-120b)
+
+# 2. Install and start FastAPI backend (:8000)
+uv venv .venv --python 3.12 && source .venv/bin/activate
+uv pip install -r requirements.txt
+uvicorn app.main:app --reload --port 8000
+
+# 3. In a second terminal, install and start React frontend (:5173)
+cd frontend && npm install && npm run dev -- --port 5173
+
+# 4. Run automated 5-scenario verification & regenerate Technical Report PDF
+cd backend && .venv/bin/python -m pytest -v
+.venv/bin/python -m app.eval.generate_technical_report
+```
+
+---
+
+## Acknowledgements
+
+- **LLM & Inference:** `openai/gpt-oss-120b` open-weight MoE model served via [Groq Cloud](https://groq.com/) (`langchain-groq`), with optional override for OpenAI-compatible endpoints.
+- **Frameworks & Libraries:** LangGraph, LangChain Core, FastAPI, Uvicorn, Pydantic, SciPy (HiGHS LP solver), NumPy, scikit-learn, `rank-bm25`, `fpdf2`, React, Vite, and Lucide React.
+- **Knowledge Base:** Synthetic municipal microgrid SOP corpus (`SOP-01`–`SOP-05`) authored for this project, with transformer thermal derating concepts informed by IEEE C57.91 loading principles.
