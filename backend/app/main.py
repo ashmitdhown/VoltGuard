@@ -1,5 +1,6 @@
 """FastAPI server for VoltGuard with SSE live agent streaming & Scenario Lab."""
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -15,10 +16,18 @@ from app.eval.scenarios import EVAL_SCENARIOS, run_evaluation_suite
 from app.rag.knowledge_base import get_knowledge_base
 
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db(reset=False)
+    get_knowledge_base()
+    yield
+
+
 app = FastAPI(
     title="VoltGuard — Autonomous Microgrid Triage Commander",
     version="1.0.0",
     description="Multi-agent LangGraph + RAG + LP Power Optimizer powered by Groq openai/gpt-oss-120b.",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -28,12 +37,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-@app.on_event("startup")
-def on_startup() -> None:
-    init_db(reset=False)
-    get_knowledge_base()
 
 
 class StartIncidentRequest(BaseModel):
@@ -62,7 +65,8 @@ class FaultRequest(BaseModel):
 @app.get("/api/health")
 def health_check() -> dict[str, Any]:
     settings = get_settings()
-    has_env_key = bool(settings.groq_api_key and settings.groq_api_key != "your_groq_api_key_here")
+    active_key = (settings.llm_api_key or settings.groq_api_key or "").strip()
+    has_env_key = bool(active_key and active_key != "your_groq_api_key_here")
     return {
         "status": "ok",
         "model": settings.llm_model,
@@ -97,16 +101,22 @@ def search_kb(q: str, top_k: int = 5) -> dict[str, Any]:
 @app.post("/api/incidents")
 def create_incident(
     req: StartIncidentRequest,
+    x_api_key: str | None = Header(default=None),
     x_groq_api_key: str | None = Header(default=None),
+    x_llm_model: str | None = Header(default=None),
+    x_llm_base_url: str | None = Header(default=None),
 ) -> dict[str, Any]:
     mgr = get_session_manager()
+    effective_key = x_api_key or x_groq_api_key
     return mgr.start_incident(
         user_input=req.user_input,
         clarifications=req.clarifications,
         simulate_weather_failure=req.simulate_weather_failure,
         force_initial_unconstrained_pass=req.force_initial_unconstrained_pass,
         scada_preset=req.scada_preset,
-        runtime_api_key=x_groq_api_key,
+        runtime_api_key=effective_key,
+        runtime_model=x_llm_model,
+        runtime_base_url=x_llm_base_url,
         force_offline=req.force_offline,
     )
 

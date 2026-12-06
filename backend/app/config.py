@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     )
 
     groq_api_key: str = ""
+    llm_api_key: str = ""
+    llm_base_url: str = ""
     llm_model: str = "openai/gpt-oss-120b"
     llm_temperature: float = 0.15
     use_offline_simulator: bool = False

@@ -1,21 +1,13 @@
 import React from "react";
-import {
-  ClipboardList,
-  GitBranch,
-  Cpu,
-  Scale,
-  ShieldAlert,
-  CheckCircle2,
-  AlertTriangle,
-} from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 
 const STAGES = [
-  { key: "INTAKE", label: "1. Intake & Ambiguity", Icon: ClipboardList },
-  { key: "PLANNING", label: "2. Commander DAG", Icon: GitBranch },
-  { key: "ENGINEERING", label: "3. Grid & LP Tools", Icon: Cpu },
-  { key: "COMPLIANCE_AUDIT", label: "4. Compliance RAG", Icon: Scale },
-  { key: "HITL_GATE", label: "5. HITL Gate", Icon: ShieldAlert },
-  { key: "COMPLETED", label: "6. Dispatch & PDF", Icon: CheckCircle2 },
+  { key: "INTAKE", label: "Intake" },
+  { key: "PLANNING", label: "Planning" },
+  { key: "ENGINEERING", label: "Optimization" },
+  { key: "COMPLIANCE_AUDIT", label: "Compliance Audit" },
+  { key: "HITL_GATE", label: "Operator Review" },
+  { key: "COMPLETED", label: "Dispatched" },
 ];
 
 const PHASE_INDEX = {
@@ -39,46 +31,41 @@ export default function PhasePipeline({ incident, loading, scada }) {
   const degradedWx = incident?.weather_forecast?.status === "DEGRADED_FORECAST";
 
   return (
-    <div className="pipeline-bar">
-      <div className="pipeline-steps">
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap", width: "100%" }}>
+      <div className="stepper">
         {STAGES.map((st, idx) => {
-          const Icon = st.Icon;
           const isDone = activeIdx > idx || phase === "COMPLETED";
           const isCurrent = activeIdx === idx && phase !== "COMPLETED";
           const isWarn = isCurrent && (phase === "CLARIFICATION_REQUIRED" || phase === "HITL_GATE" || phase === "REPLANNING");
           return (
-            <React.Fragment key={st.key}>
-              <div
-                className={`pipe-step ${isDone ? "pipe-done" : ""} ${isCurrent ? "pipe-active" : ""} ${isWarn ? "pipe-warn" : ""}`}
-              >
-                <Icon size={13} />
-                <span>{st.label}</span>
-              </div>
-              {idx < STAGES.length - 1 && <div className={`pipe-conn ${isDone ? "pipe-conn-done" : ""}`} />}
-            </React.Fragment>
+            <span
+              key={st.key}
+              className={`step-pill ${isDone ? "step-done" : ""} ${isCurrent ? (isWarn ? "step-warn" : "step-active") : ""}`}
+            >
+              <span>{idx + 1}.</span>
+              <span>{st.label}</span>
+            </span>
           );
         })}
       </div>
 
-      <div className="pipeline-alerts">
+      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
         {incident?.iteration_count > 1 && (
-          <span className="badge badge-violet">
-            Replan Cycles: {incident.iteration_count}
-          </span>
+          <span className="tag tag-indigo">Replan cycles: {incident.iteration_count}</span>
         )}
         {faulted.length > 0 && (
-          <span className="badge badge-rose">
-            <AlertTriangle size={11} /> Asset Fault: {faulted.join(", ")}
+          <span className="tag tag-red">
+            <AlertTriangle size={11} /> Asset fault: {faulted.join(", ")}
           </span>
         )}
         {sensorConflict && (
-          <span className="badge badge-amber">
-            <AlertTriangle size={11} /> Meter Conflict ({diag.discrepancy_pct}%)
+          <span className="tag tag-amber">
+            <AlertTriangle size={11} /> Meter delta {diag.discrepancy_pct}%
           </span>
         )}
         {degradedWx && (
-          <span className="badge badge-amber">
-            <AlertTriangle size={11} /> DEGRADED PV (-35%)
+          <span className="tag tag-amber">
+            <AlertTriangle size={11} /> Degraded PV (-35%)
           </span>
         )}
       </div>

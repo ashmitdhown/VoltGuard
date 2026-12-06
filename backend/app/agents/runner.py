@@ -23,10 +23,12 @@ class IncidentSessionManager:
         self.queues: dict[str, list[asyncio.Queue[dict[str, Any]]]] = {}
 
     def _sanitize_for_client(self, state: dict[str, Any]) -> dict[str, Any]:
-        """Strip any runtime API keys before storing or streaming state to clients."""
+        """Strip any runtime API credentials before storing or streaming state to clients."""
         clean = dict(state)
         clar = dict(clean.get("clarifications") or {})
         clar.pop("_runtime_api_key", None)
+        clar.pop("_runtime_model", None)
+        clar.pop("_runtime_base_url", None)
         clean["clarifications"] = clar
         return clean
 
@@ -98,6 +100,8 @@ class IncidentSessionManager:
         force_initial_unconstrained_pass: bool = True,
         scada_preset: str | None = None,
         runtime_api_key: str | None = None,
+        runtime_model: str | None = None,
+        runtime_base_url: str | None = None,
         force_offline: bool | None = None,
         incident_id: str | None = None,
     ) -> dict[str, Any]:
@@ -108,6 +112,10 @@ class IncidentSessionManager:
         clar = dict(clarifications or {})
         if runtime_api_key:
             clar["_runtime_api_key"] = runtime_api_key
+        if runtime_model:
+            clar["_runtime_model"] = runtime_model
+        if runtime_base_url:
+            clar["_runtime_base_url"] = runtime_base_url
         if force_offline is not None:
             clar["_force_offline"] = force_offline
 

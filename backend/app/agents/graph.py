@@ -64,9 +64,13 @@ def _trace(
 
 
 def _get_llm(state: VoltGuardState) -> VoltGuardLLM:
-    api_key = state.get("clarifications", {}).get("_runtime_api_key")
-    force_offline = state.get("clarifications", {}).get("_force_offline")
-    return VoltGuardLLM(api_key=api_key, force_offline=force_offline)
+    clar = state.get("clarifications") or {}
+    return VoltGuardLLM(
+        api_key=clar.get("_runtime_api_key"),
+        model_name=clar.get("_runtime_model"),
+        base_url=clar.get("_runtime_base_url"),
+        force_offline=clar.get("_force_offline"),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -178,9 +182,8 @@ def intake_analyzer_node(state: VoltGuardState) -> dict[str, Any]:
             "ALL_AGENTS",
             "INTAKE",
             (
-                f"Mission parameters locked: Horizon={resolved_horizon}h | "
-                f"Protect Block C={resolved_protect_c} | EV V2G Candidate={resolved_v2g}. "
-                "Initiating multi-agent triage."
+                f"Parameters confirmed: {resolved_horizon}h horizon | "
+                f"Block C protected={resolved_protect_c} | EV V2G permitted={resolved_v2g}."
             ),
             model_source=src,
         )
@@ -234,9 +237,13 @@ def commander_planner_node(state: VoltGuardState) -> dict[str, Any]:
             {"id": "T7", "title": "Execute Breakers & Generate Switching Order PDF", "owner_agent": "FIELD_DISPATCH", "depends_on": ["T6"], "status": "pending", "notes": ""},
         ]
         plan_text, src = llm.generate_text(
-            system_prompt="You are the VoltGuard Incident Commander. Summarize your initial 7-task DAG plan concisely in 2 sentences.",
+            system_prompt=(
+                "You are the Duty Incident Commander on an electric microgrid console. "
+                "Write a terse 1-2 line operational dispatch log entry in plain text (no markdown, no bolding, no filler). "
+                "State the target horizon, Block C policy, and initial tasks assigned."
+            ),
             user_prompt=f"Incident: {state.get('user_input')}. Horizon: {horizon}h. Protect Block C: {protect_c}.",
-            fallback_text=f"Initialized 7-task dependency graph for {horizon}h microgrid stabilization. Assigning SCADA telemetry inspection and solar forecasting to Grid Engineer.",
+            fallback_text=f"Initialized {horizon}h stabilization sequence (T1-T7). Block C protection={'ON' if protect_c else 'OFF'}. Assigned SCADA inspection and PV forecast to Grid Engineering.",
         )
         messages.append(_msg("COMMANDER", "GRID_ENGINEER", "PLAN", plan_text, model_source=src))
         return {
@@ -321,11 +328,15 @@ def commander_planner_node(state: VoltGuardState) -> dict[str, Any]:
             node["status"] = "pending"
 
     adapt_msg, src = llm.generate_text(
-        system_prompt="You are the VoltGuard Commander adapting the task DAG after a compliance veto or operator feedback. Explain the plan revision in 2 crisp sentences.",
+        system_prompt=(
+            "You are the Duty Incident Commander revising a microgrid switching plan. "
+            "Write a terse 1-2 line plain-text engineering change log (no markdown, no bullet lists, no pleasantries). "
+            "State the trigger reason and updated solver flags."
+        ),
         user_prompt=f"Iteration {iteration}. Reasons: {reasons}. New settings: apply_thermal_derating={apply_derating}, allow_v2g={allow_v2g}, protect_block_c={protect_c}, diesel_variance={dg_var}.",
         fallback_text=(
-            f"Replanning (Cycle {iteration + 1}): Adapted task DAG due to {'; '.join(reasons[:2])}. "
-            f"Updated constraints -> ThermalDerating={apply_derating}, V2G={allow_v2g}, ProtectBlockC={protect_c}."
+            f"Cycle {iteration + 1} replan triggered: {'; '.join(reasons[:2])}. "
+            f"Updated constraints: thermal_derating={apply_derating}, v2g={allow_v2g}, protect_block_c={protect_c}."
         ),
     )
     messages.append(_msg("COMMANDER", "GRID_ENGINEER", "PLAN", adapt_msg, model_source=src))
@@ -496,16 +507,26 @@ def grid_engineer_node(state: VoltGuardState) -> dict[str, Any]:
 
     summary = plan.get("summary", {})
     eng_fallback = (
-        f"Grid Engineer Dispatch Proposal (Pass {iteration + 1}): "
-        f"Slot-0 served {summary.get('slot0_served_kw', 0)}/{summary.get('total_base_demand_kw', 0)} kW; "
-        f"T2 peak {summary.get('t2_peak_kw', 0)} kW (solver limit {summary.get('t2_derated_limit_kw', 0)} kW); "
-        f"Diesel {summary.get('diesel_fuel_used_liters', 0)}L; V2G {summary.get('v2g_kwh_total', 0)} kWh."
+        f"Pass {iteration + 1} dispatch solved: serving {summary.get('slot0_served_kw', 0)}/{summary.get('total_base_demand_kw', 0)} kW at H+0. "
+        f"T2 peak {summary.get('t2_peak_kw', 0)} kW (cap {summary.get('t2_derated_limit_kw', 0)} kW), "
+        f"DG-1 {summary.get('diesel_fuel_used_liters', 0)} L, EV-V2G {summary.get('v2g_kwh_total', 0)} kWh."
         if plan.get("feasible")
-        else f"Grid Engineer Alert: LP Optimizer reported INFEASIBLE under current constraints: {plan.get('message')}"
+        else f"LP solver returned INFEASIBLE under active floors: {plan.get('message')}"
     )
     eng_msg, src = llm.generate_text(
-        system_prompt="You are the VoltGuard Grid Engineer. Report exact power dispatch results from the SCADA & LP solver in 2-3 concise sentences.",
-        user_prompt=f"SCADA diagnostics: {diag}. Weather status: {wx['status']}. LP Plan Summary: {summary}. Feasible: {plan.get('feasible')}.",
+        system_prompt=(
+            "You are a Grid Operations Engineer writing a concise control-room dispatch log. "
+            "Write 2 complete plain-text sentences (no markdown, no bare comma-separated numbers). "
+            "Sentence 1: state H+0 load served vs base demand and Transformer T2 H+0 load vs thermal cap. "
+            "Sentence 2: state diesel fuel used (L) and EV V2G / battery energy totals (kWh)."
+        ),
+        user_prompt=(
+            f"Weather status: {wx['status']}. Sensor conflict: {diag['sensor_conflict']}. "
+            f"Feasible: {plan.get('feasible')}. H+0 served: {summary.get('slot0_served_kw')}/{summary.get('total_base_demand_kw')} kW. "
+            f"T2 H+0: {summary.get('slot0_t2_kw')} kW (cap {summary.get('slot0_t2_limit_kw')} kW). "
+            f"Diesel used: {summary.get('diesel_fuel_used_liters')} L. V2G total: {summary.get('v2g_kwh_total')} kWh. "
+            f"End SoC BESS-1/2: {summary.get('bess1_end_soc_pct')}% / {summary.get('bess2_end_soc_pct')}%."
+        ),
         fallback_text=eng_fallback,
     )
     messages.append(
@@ -664,13 +685,26 @@ def compliance_auditor_node(state: VoltGuardState) -> dict[str, Any]:
     }
 
     fallback_audit_text = (
-        f"Compliance Audit VETO (Pass {next_iter}): {'; '.join(violations)}. Returning to Commander for dynamic replanning."
+        f"VETO (Pass {next_iter}): {'; '.join(violations)}. Escalated to Commander for constraint adaptation."
         if is_vetoed
-        else f"Compliance Audit APPROVED (Pass {next_iter}): Dispatch complies with {', '.join(sorted(set(used_cits)))}. Escalating to Operator HITL Gate."
+        else f"APPROVED (Pass {next_iter}): Schedule satisfies {', '.join(sorted(set(used_cits)))}. Routed to Duty Operator authorization."
+    )
+    audit_prompt = (
+        f"Verdict: VETOED. Violations (cite ONLY these): {violations}. "
+        "State VETOED, explain the exact violation(s) with [SOP-XX §Y.Z] citations, and note it is returned to Commander for replanning."
+        if is_vetoed
+        else (
+            f"Verdict: APPROVED. All per-slot thermal limits (H+0 T2={plan.get('summary', {}).get('slot0_t2_kw')} <= {plan.get('summary', {}).get('slot0_t2_limit_kw')} kW) "
+            f"and Tier-1 SLAs (0.0 kWh unserved) passed. Citations verified: {sorted(set(used_cits))}. "
+            f"Operator HITL advisories: {warnings}. State APPROVED concisely in 2 plain-text sentences without claiming any violation."
+        )
     )
     audit_text, src = llm.generate_text(
-        system_prompt="You are the VoltGuard Compliance & Risk Auditor. State your audit verdict and cite exact [SOP-XX §Y.Z] section codes in 2-3 sentences.",
-        user_prompt=f"Audit result: {audit_obj}. Plan summary: {plan.get('summary')}.",
+        system_prompt=(
+            "You are a Grid Protection & Regulatory Compliance Auditor writing a terse plain-text log entry. "
+            "Follow the Verdict given in the prompt strictly; include exact [SOP-XX §Y.Z] citations. No markdown."
+        ),
+        user_prompt=audit_prompt,
         fallback_text=fallback_audit_text,
     )
     messages.append(
@@ -774,12 +808,16 @@ def field_dispatch_node(state: VoltGuardState) -> dict[str, Any]:
 
     # Draft facility & community advisories
     advisory_fallback = (
-        f"1) Oakridge Clinic (FEEDER-A1/A2): Protected at full capacity (245 kW continuous).\n"
-        f"2) Residential Block C (FEEDER-C1): Eco-cooling setback active ({feeder_cmds.get('FEEDER-C1', {}).get('allocated_kw', 95)} kW) per SOP-01 Sec.2.3.1.\n"
-        f"3) Commercial & EV Depot (FEEDER-D1/D2): Curtailed / V2G emergency mode active during grid event."
+        f"Oakridge Clinic (FEEDER-A1/A2): Full Tier-1 protection maintained (245 kW continuous).\n"
+        f"Residential Block C (FEEDER-C1): Eco-cooling setpoint active at {feeder_cmds.get('FEEDER-C1', {}).get('allocated_kw', 95)} kW per SOP-01 Sec.2.3.1.\n"
+        f"Depot & Commercial (FEEDER-D1/D2): Curtailed / V2G standby per approved switching order."
     )
     advisories, src = llm.generate_text(
-        system_prompt="You are the VoltGuard Field Dispatch & Communications Agent. Write 3 concise operational/public advisories based on the approved feeder schedule.",
+        system_prompt=(
+            "You are a Utility Field Dispatch Coordinator issuing official facility notices. "
+            "Write 3 terse, factual plain-text lines (one per affected feeder group) with exact kW allocations. "
+            "No markdown bolding, no emojis, no greeting."
+        ),
         user_prompt=f"Approved feeder commands: {feeder_cmds}. Warnings: {(state.get('compliance_audit') or {}).get('warnings', [])}",
         fallback_text=advisory_fallback,
     )

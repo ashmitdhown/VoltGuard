@@ -55,10 +55,13 @@ LLM-Project/
 cd backend
 cp .env.example .env
 ```
-Edit `backend/.env` and set your Groq API key (or leave blank / set `USE_OFFLINE_SIMULATOR=true` for offline deterministic evaluation, or enter your key temporarily in the UI's **Groq Key** modal):
+Edit `backend/.env` and set your Groq API key (default model is `openai/gpt-oss-120b`). To use **any other model/provider**, either set `LLM_API_KEY`, `LLM_MODEL`, and optional `LLM_BASE_URL` in `backend/.env` or enter your API key + Model ID directly in the UI's **API Key** modal at runtime (or leave `USE_OFFLINE_SIMULATOR=true` for offline deterministic evaluation):
 ```env
 GROQ_API_KEY=your_groq_api_key_here
 LLM_MODEL=openai/gpt-oss-120b
+# Optional for OpenAI / OpenRouter / Ollama / custom models:
+# LLM_API_KEY=your_provider_api_key
+# LLM_BASE_URL=https://api.openai.com/v1
 ```
 
 ### 2. Install & Start the Backend (FastAPI on `:8000`)
