@@ -7,7 +7,7 @@ const BREAKER_TAG = {
   OPEN_SHED: "tag-red",
 };
 
-export default function MicrogridPanel({ scada }) {
+export default function MicrogridPanel({ scada, compact = false }) {
   if (!scada) {
     return <div className="empty-state">Loading Oakridge Microgrid SCADA telemetry...</div>;
   }
@@ -19,7 +19,7 @@ export default function MicrogridPanel({ scada }) {
   const totalAlloc = feeders.reduce((s, f) => s + Number(f.allocated_kw || 0), 0);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <div className="metric-row">
         <div className="metric-cell">
           <div className="metric-label">Ambient</div>
@@ -29,19 +29,19 @@ export default function MicrogridPanel({ scada }) {
         </div>
         <div className="metric-cell">
           <div className="metric-label">Tie Status</div>
-          <div className="metric-val mono" style={{ fontSize: 12.5 }}>
+          <div className="metric-val mono" style={{ fontSize: 12 }}>
             {tel.grid_tie_status || "--"}
           </div>
         </div>
         <div className="metric-cell">
           <div className="metric-label">Served / Demand</div>
-          <div className="metric-val mono">
+          <div className="metric-val mono" style={{ fontSize: 13 }}>
             {totalAlloc.toFixed(0)}/{totalBase.toFixed(0)} kW
           </div>
         </div>
         <div className="metric-cell">
           <div className="metric-label">Bus / Smart</div>
-          <div className="metric-val mono" style={{ fontSize: 13 }}>
+          <div className="metric-val mono" style={{ fontSize: 12.5 }}>
             {tel.bus_meter_kw ?? "--"}/{tel.smart_meter_sum_kw ?? "--"}
           </div>
         </div>
@@ -54,7 +54,7 @@ export default function MicrogridPanel({ scada }) {
             <tr>
               <th>Feeder</th>
               <th>Tier</th>
-              <th>Allocation</th>
+              <th>Load (kW)</th>
               <th>Breaker</th>
             </tr>
           </thead>
@@ -75,16 +75,16 @@ export default function MicrogridPanel({ scada }) {
                     <div className="mono" style={{ fontWeight: 600, fontSize: 11.5, color: "var(--ink)" }}>
                       {f.feeder_id}
                     </div>
-                    <div style={{ fontSize: 11.5, color: "var(--muted)" }}>{f.name}</div>
+                    <div style={{ fontSize: 11, color: "var(--muted)" }}>{f.name}</div>
                   </td>
                   <td>
                     <span className={`tag ${f.tier === 1 ? "tag-red" : f.tier === 2 ? "tag-amber" : f.tier === 3 ? "tag-blue" : ""}`}>
                       T{f.tier}
                     </span>
                   </td>
-                  <td style={{ minWidth: 95 }}>
+                  <td style={{ minWidth: 92 }}>
                     <div className="mono" style={{ fontSize: 11.5 }}>
-                      {f.allocated_kw}/{f.base_load_kw} kW
+                      {f.allocated_kw}/{f.base_load_kw}
                     </div>
                     <div className="bar-track">
                       <div className="bar-fill" style={{ width: `${pct}%`, background: fill }} />
@@ -102,8 +102,8 @@ export default function MicrogridPanel({ scada }) {
         </table>
       </div>
 
-      {/* Assets Grid */}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 8 }}>
+      {/* Assets Grid (3x2 compact on console, 2x3 detailed on Grid tab) */}
+      <div className={compact ? "asset-grid-3" : ""} style={compact ? {} : { display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 8 }}>
         {assets.map((a) => {
           const isFault = a.status === "FAULT";
           const levelPct =
@@ -116,17 +116,20 @@ export default function MicrogridPanel({ scada }) {
             <div
               key={a.asset_id}
               className="metric-cell"
-              style={isFault ? { background: "var(--red-bg)", borderColor: "var(--red-border)" } : {}}
+              style={{
+                padding: compact ? "7px 9px" : "9px 11px",
+                ...(isFault ? { background: "var(--red-bg)", borderColor: "var(--red-border)" } : {}),
+              }}
             >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <strong className="mono" style={{ fontSize: 12 }}>{a.asset_id}</strong>
-                <span className={`tag ${isFault ? "tag-red" : a.status === "DERATED" ? "tag-amber" : a.status === "ONLINE" ? "tag-green" : ""}`}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 4 }}>
+                <strong className="mono" style={{ fontSize: 11.5 }}>{a.asset_id}</strong>
+                <span className={`tag ${isFault ? "tag-red" : a.status === "DERATED" ? "tag-amber" : a.status === "ONLINE" ? "tag-green" : ""}`} style={{ fontSize: 10, padding: "1px 5px" }}>
                   {a.status}
                 </span>
               </div>
-              <div className="mono" style={{ fontSize: 11.5, color: "var(--ink-secondary)", marginTop: 4 }}>
-                {a.dispatched_kw} / {a.nameplate_kw} kW
-                {a.capacity_kwh > 0 ? ` · ${a.soc_pct}% SoC` : ""}
+              <div className="mono" style={{ fontSize: 11, color: "var(--ink-secondary)", marginTop: 3 }}>
+                {a.dispatched_kw} kW
+                {a.capacity_kwh > 0 ? ` · ${a.soc_pct}%` : ""}
                 {a.fuel_capacity_liters > 0 ? ` · ${a.fuel_liters}L` : ""}
               </div>
               {levelPct !== null && (

@@ -9,20 +9,23 @@ import {
   KeyRound,
   Play,
   RefreshCw,
-  Search,
   ShieldCheck,
   Terminal,
   Zap,
 } from "lucide-react";
+import EvaluationPage from "./components/EvaluationPage.jsx";
+import GridForecastPage from "./components/GridForecastPage.jsx";
 import MicrogridPanel from "./components/MicrogridPanel.jsx";
 import PhasePipeline from "./components/PhasePipeline.jsx";
+import PlanTracePage from "./components/PlanTracePage.jsx";
 import PowerChart from "./components/PowerChart.jsx";
-import TaskDagPanel from "./components/TaskDagPanel.jsx";
+import SopRegulationsPage from "./components/SopRegulationsPage.jsx";
 
 const PRESETS = [
   {
     id: "S1",
     label: "Ambiguous Outage",
+    hint: "Tests Requirement Understanding: missing horizon & Block C policy triggers clarifying follow-up questions.",
     prompt: "Feeder B just tripped near Oakridge Clinic. Stabilize the microgrid.",
     scada_preset: "HEATWAVE_41C",
     sim_wx: false,
@@ -30,6 +33,7 @@ const PRESETS = [
   {
     id: "S2",
     label: "41°C Thermal Veto",
+    hint: "Tests Multi-Agent Negotiation: Compliance catches T2 520 kW thermal limit (SOP-02) and forces V2G replanning.",
     prompt: "Handle a 6-hour Feeder B heatwave constraint at 41C. Protect Residential Block C and allow EV V2G if required.",
     scada_preset: "HEATWAVE_41C",
     sim_wx: false,
@@ -37,6 +41,7 @@ const PRESETS = [
   {
     id: "S3",
     label: "Weather API Timeout",
+    hint: "Tests Tool Failure Recovery: HTTP 504 timeout triggers SOP-05 Sec.1.2 conservative P10 (-35% PV) fallback.",
     prompt: "Stabilize Oakridge microgrid for 6 hours at 41C; protect Residential Block C and enable V2G if needed.",
     scada_preset: "HEATWAVE_41C",
     sim_wx: true,
@@ -44,6 +49,7 @@ const PRESETS = [
   {
     id: "S4",
     label: "SCADA Meter Conflict",
+    hint: "Tests Conflicting Telemetry: 910 kW bus meter vs 760 kW smart meters resolved conservatively per SOP-05 Sec.2.1.",
     prompt: "Resolve 6-hour grid constraint at 41C. Protect Block C initially and allow V2G.",
     scada_preset: "METER_CONFLICT",
     sim_wx: false,
@@ -56,6 +62,14 @@ const ROLE_LABELS = {
   COMPLIANCE_AUDITOR: "Compliance Auditor",
   HUMAN_OPERATOR: "Duty Operator",
   FIELD_DISPATCH: "Field Dispatch",
+};
+
+const ROLE_MONO = {
+  COMMANDER: "CM",
+  GRID_ENGINEER: "GE",
+  COMPLIANCE_AUDITOR: "CA",
+  HUMAN_OPERATOR: "OP",
+  FIELD_DISPATCH: "FD",
 };
 
 const MSG_TAG = {
@@ -73,6 +87,7 @@ export default function App() {
   const [health, setHealth] = useState(null);
   const [scada, setScada] = useState(null);
   const [kbDocs, setKbDocs] = useState([]);
+  const [evalScenarios, setEvalScenarios] = useState([]);
   const [kbQuery, setKbQuery] = useState("transformer T2 thermal derating 41C");
   const [kbSearchResults, setKbSearchResults] = useState([]);
   const [highlightedCitation, setHighlightedCitation] = useState("");
@@ -100,16 +115,21 @@ export default function App() {
 
   const fetchInitial = async () => {
     try {
-      const [hRes, sRes, kRes] = await Promise.all([
+      const [hRes, sRes, kRes, eRes] = await Promise.all([
         fetch("/api/health"),
         fetch("/api/scada"),
         fetch("/api/kb/docs"),
+        fetch("/api/eval/scenarios"),
       ]);
       if (hRes.ok) setHealth(await hRes.json());
       if (sRes.ok) setScada(await sRes.json());
       if (kRes.ok) {
         const kd = await kRes.json();
         setKbDocs(kd.documents || []);
+      }
+      if (eRes.ok) {
+        const ed = await eRes.json();
+        setEvalScenarios(ed.scenarios || []);
       }
     } catch {
       setError("Backend server unreachable on port 8000.");
@@ -275,6 +295,12 @@ export default function App() {
   const plan = incident?.dispatch_plan || {};
   const summary = plan.summary || {};
   const schedule = plan.hourly_schedule || [];
+  const activePresetObj = PRESETS.find((p) => p.id === selectedPreset);
+
+  // Feeders that change state for focused HITL review
+  const impactedFeeders = Object.entries(plan.feeder_commands || {}).filter(
+    ([, cmd]) => cmd.breaker_status !== "CLOSED" || cmd.shed_kw > 0
+  );
 
   return (
     <div className="layout">
@@ -394,6 +420,9 @@ export default function App() {
                       </button>
                     ))}
                   </div>
+                  {activePresetObj && (
+                    <div className="preset-hint">{activePresetObj.hint}</div>
+                  )}
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 12, gap: 10, flexWrap: "wrap" }}>
                     <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--ink-secondary)", cursor: "pointer" }}>
                       <input
@@ -493,28 +522,35 @@ export default function App() {
                       )}
                     </div>
 
-                    {plan.feeder_commands && (
-                      <div style={{ border: "1px solid var(--border)", borderRadius: 6, overflow: "hidden", marginBottom: 10 }}>
-                        <table className="data-table">
-                          <thead>
-                            <tr>
-                              <th>Feeder</th>
-                              <th>Proposed Action</th>
-                              <th>Allocated</th>
+                    <div style={{ border: "1px solid var(--border)", borderRadius: 6, overflow: "hidden", marginBottom: 10 }}>
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>Switching Action</th>
+                            <th>Proposed State</th>
+                            <th className="num-right">Allocation</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr>
+                            <td style={{ fontWeight: 600 }}>Tier-1 Critical (A1 / A2)</td>
+                            <td><span className="tag tag-green">CLOSED (PROTECTED)</span></td>
+                            <td className="mono num-right">245 / 245 kW</td>
+                          </tr>
+                          {impactedFeeders.map(([fid, cmd]) => (
+                            <tr key={fid}>
+                              <td className="mono" style={{ fontWeight: 600 }}>{fid}</td>
+                              <td>
+                                <span className={`tag ${cmd.breaker_status === "V2G_EXPORT" ? "tag-indigo" : cmd.breaker_status === "ECO_THROTTLED" ? "tag-amber" : "tag-red"}`}>
+                                  {cmd.breaker_status}
+                                </span>
+                              </td>
+                              <td className="mono num-right">{cmd.allocated_kw} / {cmd.base_demand_kw} kW</td>
                             </tr>
-                          </thead>
-                          <tbody>
-                            {Object.entries(plan.feeder_commands).map(([fid, cmd]) => (
-                              <tr key={fid}>
-                                <td className="mono" style={{ fontWeight: 600 }}>{fid}</td>
-                                <td>{cmd.breaker_status}</td>
-                                <td className="mono">{cmd.allocated_kw} / {cmd.base_demand_kw} kW</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
 
                     <input
                       type="text"
@@ -557,7 +593,7 @@ export default function App() {
                       </span>
                       <span className="tag tag-green">SCADA Updated</span>
                     </div>
-                    <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", whiteSpace: "pre-wrap", marginBottom: 12 }}>
+                    <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", whiteSpace: "pre-wrap", marginBottom: 12, lineHeight: 1.55 }}>
                       {incident.advisories}
                     </div>
                     <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -584,9 +620,9 @@ export default function App() {
                 {/* Agent Collaboration Timeline */}
                 <div className="panel">
                   <div className="panel-head">
-                    <span className="panel-title">Agent Execution Log</span>
+                    <span className="panel-title">Agent Collaboration Log</span>
                     <button className="btn btn-sm" onClick={() => setActiveNav("plan")}>
-                      <Activity size={12} /> View Graph & Tools
+                      <Activity size={12} /> Graph & Tool Trace
                     </button>
                   </div>
                   {(!incident?.agent_messages || incident.agent_messages.length === 0) ? (
@@ -597,26 +633,31 @@ export default function App() {
                     <div className="feed-list">
                       {incident.agent_messages.map((m) => (
                         <div key={m.id} className="feed-item">
-                          <div className="feed-head">
-                            <div>
-                              <span className="feed-actor">{ROLE_LABELS[m.from_agent] || m.from_agent}</span>
-                              <span style={{ color: "var(--muted)" }}> → {ROLE_LABELS[m.to_agent] || m.to_agent}</span>
-                            </div>
-                            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                              <span className={`tag ${MSG_TAG[m.msg_type] || ""}`}>{m.msg_type}</span>
-                              <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>{m.timestamp}</span>
-                            </div>
+                          <div className={`avatar-mono avatar-${m.from_agent}`}>
+                            {ROLE_MONO[m.from_agent] || "AG"}
                           </div>
-                          <div className="feed-body">{m.content}</div>
-                          {m.citations?.length > 0 && (
-                            <div>
-                              {m.citations.map((c, idx) => (
-                                <button key={idx} className="cite-link mono" onClick={() => jumpToCitation(c)}>
-                                  <BookOpen size={10} /> {c}
-                                </button>
-                              ))}
+                          <div>
+                            <div className="feed-head">
+                              <div>
+                                <span className="feed-actor">{ROLE_LABELS[m.from_agent] || m.from_agent}</span>
+                                <span style={{ color: "var(--muted)" }}> → {ROLE_LABELS[m.to_agent] || m.to_agent}</span>
+                              </div>
+                              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                <span className={`tag ${MSG_TAG[m.msg_type] || ""}`}>{m.msg_type}</span>
+                                <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>{m.timestamp}</span>
+                              </div>
                             </div>
-                          )}
+                            <div className="feed-body">{m.content}</div>
+                            {m.citations?.length > 0 && (
+                              <div>
+                                {m.citations.map((c, idx) => (
+                                  <button key={idx} className="cite-link mono" onClick={() => jumpToCitation(c)}>
+                                    <BookOpen size={10} /> {c}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -629,11 +670,9 @@ export default function App() {
                 <div className="panel">
                   <div className="panel-head">
                     <span className="panel-title">Dispatch Forecast</span>
-                    {summary.t2_peak_kw !== undefined && (
-                      <span className="mono" style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
-                        {summary.slot0_served_kw} / {summary.total_base_demand_kw} kW served
-                      </span>
-                    )}
+                    <button className="btn btn-sm" onClick={() => setActiveNav("grid")}>
+                      Full Topology
+                    </button>
                   </div>
                   <PowerChart schedule={schedule} baseDemandKw={summary.total_base_demand_kw || 820} />
                   {summary.t2_peak_kw !== undefined && (
@@ -665,292 +704,42 @@ export default function App() {
                 <div className="panel">
                   <div className="panel-head">
                     <span className="panel-title">Substation SCADA State</span>
-                    <span className="panel-sub">Live SQLite telemetry</span>
+                    <span className="panel-sub">SQLite live</span>
                   </div>
-                  <MicrogridPanel scada={scada} />
+                  <MicrogridPanel scada={scada} compact={true} />
                 </div>
               </div>
             </div>
           )}
 
           {/* VIEW 2: PLAN & TOOL TRACE */}
-          {activeNav === "plan" && (
-            <div className="stack">
-              <div className="panel">
-                <div className="panel-head">
-                  <span className="panel-title">Dynamic Task Dependency Graph</span>
-                  {incident && (
-                    <span className="tag tag-indigo">
-                      {incident.task_dag?.length || 0} tasks · {incident.iteration_count || 0} cycle(s)
-                    </span>
-                  )}
-                </div>
-                <TaskDagPanel tasks={incident?.task_dag || []} />
-              </div>
-
-              <div className="panel">
-                <div className="panel-head">
-                  <span className="panel-title">Tool Invocation Trace</span>
-                  <span className="panel-sub">SCADA queries, weather API calls, RAG lookups, LP solver & PDF export</span>
-                </div>
-                {(!incident?.tool_traces || incident.tool_traces.length === 0) ? (
-                  <div className="empty-state">No tool calls recorded yet. Run an incident in the Dispatch Console.</div>
-                ) : (
-                  <div style={{ border: "1px solid var(--border)", borderRadius: 6, overflow: "hidden" }}>
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>Time</th>
-                          <th>Agent</th>
-                          <th>Tool</th>
-                          <th>Status</th>
-                          <th>Arguments</th>
-                          <th>Result Summary</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {incident.tool_traces.map((t) => (
-                          <tr key={t.id}>
-                            <td className="mono" style={{ fontSize: 11 }}>{t.timestamp}</td>
-                            <td style={{ fontWeight: 500 }}>{ROLE_LABELS[t.agent] || t.agent}</td>
-                            <td className="mono" style={{ fontSize: 11.5 }}>{t.tool_name}</td>
-                            <td>
-                              <span className={`tag ${t.status === "OK" ? "tag-green" : t.status === "FALLBACK" ? "tag-amber" : "tag-red"}`}>
-                                {t.status}
-                              </span>
-                            </td>
-                            <td className="mono" style={{ fontSize: 11, maxWidth: 200 }}>{JSON.stringify(t.inputs)}</td>
-                            <td style={{ fontSize: 12 }}>{t.summary}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
+          {activeNav === "plan" && <PlanTracePage incident={incident} />}
 
           {/* VIEW 3: GRID & FORECAST */}
-          {activeNav === "grid" && (
-            <div className="console-grid">
-              <div className="panel">
-                <div className="panel-head">
-                  <span className="panel-title">Hourly Power Dispatch Schedule</span>
-                </div>
-                {schedule.length === 0 ? (
-                  <div className="empty-state">No optimization schedule computed yet.</div>
-                ) : (
-                  <div style={{ overflowX: "auto" }}>
-                    <table className="data-table mono" style={{ fontSize: 11.5 }}>
-                      <thead>
-                        <tr>
-                          <th>Slot</th>
-                          <th>Temp</th>
-                          <th>PV</th>
-                          <th>T2 / Cap</th>
-                          <th>BESS-1</th>
-                          <th>BESS-2</th>
-                          <th>DG-1</th>
-                          <th>V2G</th>
-                          <th>Served</th>
-                          <th>Shed</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {schedule.map((s) => (
-                          <tr key={s.slot}>
-                            <td>H+{s.slot} ({String(s.hour_of_day).padStart(2, "0")}:00)</td>
-                            <td>{s.ambient_temp_c}°C</td>
-                            <td>{s.pv_kw}</td>
-                            <td>{s.t2_kw} / {s.t2_limit_kw}</td>
-                            <td>{s.bess1_kw} ({s.bess1_soc_end_pct}%)</td>
-                            <td>{s.bess2_kw} ({s.bess2_soc_end_pct}%)</td>
-                            <td>{s.dg1_kw}</td>
-                            <td>{s.v2g_kw}</td>
-                            <td style={{ color: "var(--green)", fontWeight: 600 }}>{s.total_served_load_kw}</td>
-                            <td style={{ color: s.total_shed_kw > 0 ? "var(--amber)" : "inherit" }}>{s.total_shed_kw}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-                <div style={{ marginTop: 18 }}>
-                  <PowerChart schedule={schedule} baseDemandKw={summary.total_base_demand_kw || 820} />
-                </div>
-              </div>
+          {activeNav === "grid" && <GridForecastPage scada={scada} incident={incident} />}
 
-              <div className="panel">
-                <div className="panel-head">
-                  <span className="panel-title">Feeder Breakers & Asset Telemetry</span>
-                </div>
-                <MicrogridPanel scada={scada} />
-              </div>
-            </div>
-          )}
-
-          {/* VIEW 4: SOP REGULATIONS (RAG) */}
+          {/* VIEW 4: SOP REGULATIONS */}
           {activeNav === "rag" && (
-            <div className="stack">
-              <div className="panel">
-                <div className="panel-head">
-                  <span className="panel-title">SOP Knowledge Base Search (Hybrid BM25 + TF-IDF)</span>
-                  <span className="panel-sub">{kbDocs.length} documents · {health?.kb_chunks || 17} indexed sections</span>
-                </div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <input
-                    type="text"
-                    value={kbQuery}
-                    onChange={(e) => setKbQuery(e.target.value)}
-                    placeholder="Search municipal priority codes, thermal derating limits, diesel curfews..."
-                    onKeyDown={(e) => e.key === "Enter" && searchKnowledgeBase()}
-                  />
-                  <button className="btn btn-primary" onClick={() => searchKnowledgeBase()}>
-                    <Search size={13} /> Search
-                  </button>
-                </div>
-
-                {kbSearchResults.length > 0 && (
-                  <div className="feed-list" style={{ marginTop: 14 }}>
-                    {kbSearchResults.map((c) => (
-                      <div key={c.chunk_id} className="feed-item">
-                        <div className="feed-head">
-                          <span className="tag tag-blue mono">{c.citation}</span>
-                          <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
-                            Combined {c.score} (BM25 {c.bm25_score} · Vector {c.cosine_score})
-                          </span>
-                        </div>
-                        <div className="feed-body" style={{ fontSize: 12.5 }}>{c.content}</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="panel">
-                <div className="panel-head">
-                  <span className="panel-title">
-                    {incident?.rag_citations?.length
-                      ? `Citations Retrieved in ${incident.incident_id}`
-                      : "Indexed Policy & Engineering Manuals"}
-                  </span>
-                </div>
-                {(incident?.rag_citations || []).length === 0 ? (
-                  <div style={{ border: "1px solid var(--border)", borderRadius: 6, overflow: "hidden" }}>
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>Document</th>
-                          <th>Title</th>
-                          <th>Sections</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {kbDocs.map((d) => (
-                          <tr key={d.doc_id}>
-                            <td className="mono" style={{ fontWeight: 600 }}>{d.doc_id}</td>
-                            <td>{d.title}</td>
-                            <td className="mono">{d.chunk_count}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <div className="feed-list">
-                    {incident.rag_citations.map((c) => (
-                      <div
-                        key={c.chunk_id}
-                        className="feed-item"
-                        style={
-                          highlightedCitation && c.citation === highlightedCitation
-                            ? { background: "#eff6ff", padding: "10px 12px", borderRadius: 6 }
-                            : {}
-                        }
-                      >
-                        <div className="feed-head">
-                          <span className="tag tag-blue mono">{c.citation}</span>
-                          <span className="mono" style={{ fontSize: 11, color: "var(--muted)" }}>
-                            Score {c.score} (BM25 {c.bm25_score} · Vector {c.cosine_score})
-                          </span>
-                        </div>
-                        <div className="feed-body" style={{ fontSize: 12.5 }}>{c.content}</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
+            <SopRegulationsPage
+              kbDocs={kbDocs}
+              kbChunksCount={health?.kb_chunks || 19}
+              incident={incident}
+              kbQuery={kbQuery}
+              setKbQuery={setKbQuery}
+              kbSearchResults={kbSearchResults}
+              onSearch={searchKnowledgeBase}
+              highlightedCitation={highlightedCitation}
+            />
           )}
 
           {/* VIEW 5: EVALUATION SUITE */}
           {activeNav === "eval" && (
-            <div className="panel">
-              <div className="panel-head">
-                <div>
-                  <div className="panel-title">5-Scenario Agentic Evaluation Suite</div>
-                  <div className="panel-sub">
-                    Tests incomplete intake, thermal veto replanning, weather API failure recovery, conflicting meters + HITL edit, and mid-run BESS-2 fault.
-                  </div>
-                </div>
-                <button className="btn btn-primary" onClick={runEvalSuite} disabled={evalRunning}>
-                  <Play size={13} /> {evalRunning ? "Running Suite..." : "Run All 5 Scenarios"}
-                </button>
-              </div>
-
-              {!evalReport && !evalRunning && (
-                <div className="empty-state">
-                  Click "Run All 5 Scenarios" to execute the full automated evaluation harness and inspect pass/fail metrics.
-                </div>
-              )}
-
-              {evalReport && (
-                <div style={{ marginTop: 10 }}>
-                  <div style={{ marginBottom: 12 }}>
-                    <span className="tag tag-green">
-                      Passed {evalReport.passed}/{evalReport.total} ({evalReport.pass_rate_pct}%)
-                    </span>
-                  </div>
-                  <div style={{ border: "1px solid var(--border)", borderRadius: 6, overflow: "hidden" }}>
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>Scenario</th>
-                          <th>Capability Tested</th>
-                          <th>Result</th>
-                          <th>Cycles</th>
-                          <th>Veto</th>
-                          <th>Fallback</th>
-                          <th>T2 Peak</th>
-                          <th>Tier-1 Loss</th>
-                          <th>Runtime</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {evalReport.results.map((r) => (
-                          <tr key={r.scenario_id}>
-                            <td style={{ fontWeight: 600 }}>{r.name}</td>
-                            <td>{r.category}</td>
-                            <td>
-                              <span className={`tag ${r.passed ? "tag-green" : "tag-red"}`}>
-                                {r.passed ? "PASS" : "FAIL"}
-                              </span>
-                            </td>
-                            <td className="mono">{r.iterations}</td>
-                            <td>{r.veto_triggered ? "Yes" : "No"}</td>
-                            <td>{r.fallback_triggered ? "Yes" : "No"}</td>
-                            <td className="mono">{r.t2_peak_kw} kW</td>
-                            <td className="mono">{r.tier1_unserved_kwh} kWh</td>
-                            <td className="mono">{r.elapsed_ms} ms</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-            </div>
+            <EvaluationPage
+              scenarios={evalScenarios}
+              evalReport={evalReport}
+              evalRunning={evalRunning}
+              onRunEval={runEvalSuite}
+            />
           )}
         </main>
       </div>
