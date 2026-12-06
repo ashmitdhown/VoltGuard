@@ -1,108 +1,196 @@
-# VoltGuard — Autonomous Microgrid Blackout & Critical-Load Triage Commander
+# VoltGuard
 
-VoltGuard is a **multi-agent Agentic AI operations system** built with **LangGraph**, **Groq (`openai/gpt-oss-120b`)**, **Hybrid RAG**, **SciPy HiGHS Linear Programming**, **SQLite SCADA**, **FastAPI**, and a **React + Vite Glass-Box Control Room UI**.
+VoltGuard is a multi-agent microgrid dispatch and load-triage application for community power systems experiencing upstream feeder faults, extreme heatwaves, or generation outages. Instead of generating free-form advice, it coordinates four specialized software agents over a shared state graph, solves a multi-period Linear Program against live substation telemetry, audits every dispatch schedule against indexed operating manuals, and pauses for explicit operator authorization before writing breaker changes.
 
-During heatwaves, storms, or feeder faults, VoltGuard orchestrates four specialized agents to stabilize a community microgrid (Oakridge Regional Clinic, Vaccine Cold-Storage Vault, Municipal Water Pump, 911 Dispatch, Residential Senior Block C, Commercial Strip, and EV Transit Depot) while obeying strict thermal derating, SLA, and municipal generator ordinances—and pausing for **Human-in-the-Loop (HITL)** operator authorization before touching physical circuit breakers.
-
----
-
-## Key Agentic Capabilities
-
-1. **Requirement Understanding & Ambiguity Detection (`intake_analyzer`)**: Parses natural-language incident reports, detects missing parameters (outage horizon, Residential Block C protection policy, V2G permission), and asks targeted follow-up questions before planning.
-2. **Hybrid RAG with Strict Citations (`backend/app/rag/knowledge_base.py`)**: Indexes 5 municipal & IEEE-aligned SOP manuals (`backend/data/kb/SOP-01..05`) using fused **BM25 + TF-IDF Cosine** retrieval. Every safety rule cites exact `[SOP-XX §Y.Z]` clauses.
-3. **4 Specialized Collaborating Agents (`backend/app/agents/graph.py`)**:
-   - **Commander / Planner**: Builds and dynamically rewires the 7+ node **Task Dependency DAG** on vetoes, faults, or human directives.
-   - **Grid Telemetry & Optimization Engineer**: Inspects SQLite SCADA, detects >10% meter conflicts, calls weather/solar forecast APIs (falling back to SOP-05 §1.2 P10 `-35% PV` on timeout), and solves a multi-period LP power-dispatch schedule.
-   - **Compliance & Risk Auditor**: Audits schedules against RAG SOPs and issues structured **VETO** decisions (e.g., catching 41°C Transformer T2 overload > 520 kW) that trigger non-linear replanning.
-   - **Field Dispatch & Comms Agent**: Commits approved breaker states into SQLite SCADA, drafts advisories, and generates downloadable Switching Order PDFs.
-4. **4+ Functional Tools (`backend/app/tools/`)**:
-   - `query_scada_telemetry` & `execute_switching_order` (SQLite read/write)
-   - `weather_solar_forecast` + `compute_conservative_pv_fallback` (with injectable HTTP 504 timeout)
-   - `power_dispatch_optimizer` (`scipy.optimize.linprog` HiGHS multi-period LP)
-   - `generate_switching_order_pdf` (`fpdf2` PDF + Markdown exporter)
-5. **Human-in-the-Loop (HITL) Gate**: Uses LangGraph `interrupt()` + `MemorySaver` to suspend execution before any breaker mutation so operators can **Approve**, **Modify Constraints**, or **Reject**.
-6. **Glass-Box UI & 5-Scenario Evaluation Lab**: Live visualization of the Task DAG, Agent Message Bus, Tool Traces, RAG Citations, Hourly Power Dispatch Chart, Mid-Run Fault Injector, and automated 5-scenario benchmark suite.
+For installation, API key configuration, local startup, and demo reproduction steps, see [SETUP.md](SETUP.md).
 
 ---
 
-## Project Structure
+## Problem Scope
+
+During grid disturbances, a community microgrid operator must balance available supply (tie transformer import, rooftop solar PV, battery energy storage, backup diesel, and electric-bus Vehicle-to-Grid export) against seven prioritized load feeders serving a hospital clinic, vaccine cold storage, municipal water pumps, emergency dispatch, senior residential housing, an EV depot, and commercial retail.
+
+A single-turn chatbot or linear prompt pipeline breaks down on this problem for three reasons:
+1. **Hard physical coupling:** Equipment ratings change dynamically with ambient temperature (for example, Transformer `T2` derates from `650 kW` at `<= 30°C` to `520 kW` at `40–44°C`), and battery dispatch across hours is coupled by state-of-charge reserves.
+2. **External uncertainty:** Weather and irradiance APIs time out, and SCADA bus meters occasionally disagree with downstream smart meters.
+3. **Irreversible operational risk:** Shedding a residential feeder or discharging transit fleet batteries requires auditable regulatory citations and explicit human sign-off.
+
+---
+
+## Implemented Capabilities
+
+### 1. Requirement Understanding & Clarification (`intake_analyzer_node`)
+Located in `backend/app/agents/graph.py`. Natural-language incident reports are parsed through deterministic pattern extraction combined with structured JSON extraction from the LLM. When critical operating parameters are missing—such as target stabilization duration, whether Residential Block C (`FEEDER-C1`) must stay protected in eco-cooling mode, or whether EV depot V2G export is permitted—the graph halts in `CLARIFICATION_REQUIRED` and surfaces targeted follow-up options to the operator before planning begins.
+
+### 2. Hybrid Retrieval-Augmented Generation (`HybridKnowledgeBase`)
+Located in `backend/app/rag/knowledge_base.py`. Five municipal and engineering Standard Operating Procedures (`backend/data/kb/SOP-01` through `SOP-05`) are parsed at section granularity into 19 indexed chunks. Retrieval combines:
+- **BM25 (`BM25Okapi`)** lexical scoring (`0.52` weight) to preserve exact equipment tags (`T2`, `BESS-1`, `DG-1`, `FEEDER-C1`) and section numbers.
+- **Bigram TF-IDF cosine similarity** (`0.48` weight) for policy phrasing.
+
+Every compliance decision cites exact section identifiers (such as `[SOP-02 §2.1]` or `[SOP-05 §1.2]`), and the **SOP Regulations** page exposes both fusion scores and source passages for inspection.
+
+### 3. Four-Agent Collaboration Architecture
+Implemented as a stateful LangGraph `StateGraph` (`backend/app/agents/graph.py`) rather than a fixed chain:
+- **Commander (`commander_planner_node`):** Decomposes the incident into a 7-node dependency DAG (`T1`–`T7`), tracks execution status, and inserts adaptation tasks (`T4-R*`, `T5-R*`) when compliance vetoes a plan, a tool fails, or an operator alters constraints.
+- **Grid Engineer (`grid_engineer_node`):** Queries live SCADA state, retrieves weather/solar forecasts (switching to a conservative `-35%` PV baseline on API error), and solves the hourly dispatch optimization problem.
+- **Compliance Auditor (`compliance_auditor_node`):** Runs targeted RAG queries over the SOP corpus, checks every hourly slot against thermal limits, Tier-1 SLAs, heatwave protection rules, and diesel fuel reserves, and issues either `APPROVED` or a structured `VETOED` verdict that routes execution back to the Commander.
+- **Field Dispatch (`field_dispatch_node`):** Executes only after human approval; commits breaker states and asset dispatches to SQLite, drafts facility notices, and exports Switching Order documents.
+
+### 4. Functional Tool Integrations (`backend/app/tools/`)
+- **SCADA Database Tools (`scada_tools.py`, `db/scada_db.py`):** Reads and updates feeder breaker states (`CLOSED`, `ECO_THROTTLED`, `OPEN_SHED`, `V2G_EXPORT`), asset telemetry, and an immutable audit log in SQLite. Automatically detects `>10%` bus-vs-smart-meter discrepancies (`SOP-05 §2.1`).
+- **Weather & Solar Forecast Tool (`weather_tool.py`):** Produces hourly ambient temperature and PV generation profiles, supports injectable HTTP 504 timeout simulation, and provides `compute_conservative_pv_fallback` (`SOP-05 §1.2`).
+- **Multi-Period Power Dispatch Optimizer (`power_optimizer.py`):** Formulates and solves a Linear Program via `scipy.optimize.linprog` (HiGHS solver) across hourly slots subject to temperature-derated transformer limits, BESS inverter limits, minimum SoC floors (`15%` / `10%`), diesel fuel reserves (`20%`), diesel runtime/nighttime caps, V2G energy budgets (`350 kWh`), and tiered unserved-load penalties.
+- **Document Exporter (`doc_generator.py`):** Generates downloadable Switching Order PDFs (`fpdf2`) and Markdown audit logs in `backend/reports/`.
+
+### 5. Non-Linear Planning & Dynamic Adaptation
+The Commander maintains an explicit `task_dag` list in shared state (`backend/app/agents/state.py`). When an initial nominal dispatch (`650 kW` T2 cap) triggers a `41°C` thermal violation (`520 kW` limit per `SOP-02 §2.1`), the Compliance Auditor vetoes `T5`, and the conditional edge `route_after_audit` loops back to `commander_planner`. The Commander marks prior downstream tasks as `replanned`, activates `apply_thermal_derating` and `allow_v2g`, and appends `T4-R1` and `T5-R1` into the DAG. Mid-run faults (`BESS2_FAULT`, `WEATHER_TIMEOUT`, `METER_CONFLICT`, `LOW_DIESEL`) trigger the same dynamic replanning loop.
+
+### 6. Human-in-the-Loop Governance (`hitl_gate_node`)
+Execution suspends natively at `hitl_gate_node` via LangGraph `interrupt()` backed by `MemorySaver` before any physical switching command touches SQLite. The operator reviews affected feeders, compliance advisories, and the hourly power balance, then submits:
+- **Approve:** Resumes execution into `field_dispatch_node`.
+- **Modify:** Passes updated constraints (such as disabling V2G or allowing Block C curtailment) or free-text directives back to `commander_planner` for a fresh optimization pass.
+- **Reject:** Halts execution and returns to replanning with operator feedback.
+
+### 7. Five-Scenario Evaluation Harness (`backend/app/eval/`)
+Automated scenarios in `backend/app/eval/scenarios.py` verify:
+1. `S1_INCOMPLETE_INFO` — underspecified input triggers clarification Q&A.
+2. `S2_THERMAL_VETO_REPLAN` — `41°C` thermal overload triggers Compliance veto and V2G replanning.
+3. `S3_WEATHER_API_FAILURE` — simulated HTTP 504 triggers `SOP-05 §1.2` conservative P10 PV fallback.
+4. `S4_SENSOR_CONFLICT_HITL_MODIFY` — `>10%` meter discrepancy scaling plus mid-gate operator constraint reversal.
+5. `S5_MID_RUN_BESS2_FAULT` — `BESS-2` inverter trip injected at the HITL gate forces DAG rewiring around the failed unit.
+
+---
+
+## Technology Stack
+
+| Layer | Technology | Role |
+| :--- | :--- | :--- |
+| **Orchestration** | LangGraph (`StateGraph`, `MemorySaver`, `interrupt`) | Multi-agent routing, dynamic replanning cycles, HITL pause/resume |
+| **LLM Inference** | Groq Cloud `openai/gpt-oss-120b` via `langchain-groq` (default) | Intake parsing, planning summaries, engineering logs, audit verdicts, advisories |
+| **Custom Model Support** | `httpx` OpenAI-compatible client + runtime headers | Optional override for any Groq model, OpenAI, OpenRouter, or local vLLM/Ollama |
+| **RAG Pipeline** | `rank-bm25` + `scikit-learn` TF-IDF (`TfidfVectorizer`) | Hybrid lexical + vector section retrieval with score fusion |
+| **Mathematical Solver** | `scipy.optimize.linprog` (HiGHS) + `numpy` | Multi-period microgrid dispatch LP under physical & policy constraints |
+| **Backend & Storage** | FastAPI, Uvicorn, Pydantic v2, SQLite | REST + SSE endpoints, persistent SCADA feeder/asset/audit tables |
+| **Document Export** | `fpdf2` | Switching Order PDFs and Technical Report PDF generation |
+| **Frontend UI** | React 18, Vite, Lucide Icons, custom SVG charts/schematics | 5-page Operations Console, interactive DAG, single-line bus schematic, Evaluation UI |
+
+---
+
+## System Workflow
+
+```text
+Operator Prompt
+      │
+      ▼
+[1. Intake Analyzer] ──(missing horizon / Block C / V2G)──► [Clarification Pause]
+      │                                                               │
+      │ (parameters complete) ◄───────────────────────────────────────┘
+      ▼
+[2. Commander Planner] ◄───────────────────────┐
+      │ (builds/adapts task_dag)               │
+      ▼                                        │ (VETOED / INFEASIBLE / HITL MODIFY)
+[3. Grid Engineer]                             │
+      │  ├─ query_scada_telemetry (SQLite)     │
+      │  ├─ weather_solar_forecast (+P10)      │
+      │  └─ power_dispatch_optimizer (HiGHS)   │
+      ▼                                        │
+[4. Compliance Auditor] ───────────────────────┘
+      │  └─ Hybrid RAG search (SOP-01..SOP-05)
+      │
+      │ (APPROVED)
+      ▼
+[5. HITL Authorization Gate] ── LangGraph interrupt() ──► Operator Approve / Modify / Reject
+      │ (APPROVE)
+      ▼
+[6. Field Dispatch]
+      ├─ execute_switching_order (SQLite commit)
+      └─ generate_switching_order_pdf (.pdf + .md)
+```
+
+---
+
+## Repository Structure
 
 ```text
 LLM-Project/
+├── README.md                              # System architecture, capabilities, and workflow
+├── SETUP.md                               # Environment setup, local run, and demo guide
+├── .gitignore
 ├── backend/
+│   ├── .env.example                       # Environment template (no secrets)
+│   ├── pyproject.toml                     # Pytest configuration
+│   ├── requirements.txt
 │   ├── app/
-│   │   ├── agents/          # LangGraph state, Groq gpt-oss-120b client, 4-agent graph & runner
-│   │   ├── db/              # SQLite SCADA tables, seed state, fault injection & breaker commits
-│   │   ├── eval/            # 5-scenario evaluation suite & Technical Report PDF generator
-│   │   ├── rag/             # Hybrid BM25 + TF-IDF cosine retriever
-│   │   ├── tools/           # SCADA tools, weather/solar API, LP optimizer, PDF generator
-│   │   ├── config.py        # Environment settings
-│   │   └── main.py          # FastAPI + SSE server
-│   ├── data/kb/             # 5 authoritative SOP markdown documents (SOP-01 .. SOP-05)
-│   ├── reports/             # Generated Switching Order PDFs & Technical Report PDF
-│   ├── tests/               # Pytest automated verification suite
-│   ├── .env.example
-│   └── requirements.txt
-└── frontend/                # React + Vite Glass-Box Control Room dashboard
+│   │   ├── config.py                      # Settings and model configuration
+│   │   ├── main.py                        # FastAPI application and SSE endpoints
+│   │   ├── agents/
+│   │   │   ├── state.py                   # TypedDict state, TaskNode, AgentMessage, ToolTrace
+│   │   │   ├── llm_client.py              # Groq default + OpenAI-compatible client
+│   │   │   ├── graph.py                   # 6-node LangGraph multi-agent workflow
+│   │   │   └── runner.py                  # IncidentSessionManager & state sanitization
+│   │   ├── db/
+│   │   │   └── scada_db.py                # SQLite schema, seed state, fault injection, commits
+│   │   ├── rag/
+│   │   │   └── knowledge_base.py          # Hybrid BM25 + TF-IDF section retriever
+│   │   ├── tools/
+│   │   │   ├── scada_tools.py             # SCADA diagnostics & execution tools
+│   │   │   ├── weather_tool.py            # Forecast API & SOP-05 P10 fallback
+│   │   │   ├── power_optimizer.py         # SciPy HiGHS multi-period LP solver
+│   │   │   └── doc_generator.py           # Switching Order PDF & Markdown generator
+│   │   └── eval/
+│   │       ├── scenarios.py               # 5-scenario evaluation suite
+│   │       └── generate_technical_report.py
+│   ├── data/kb/                           # SOP-01 .. SOP-05 markdown corpus
+│   ├── reports/                           # Generated Switching Orders & Technical Report PDF
+│   └── tests/
+│       └── test_voltguard.py              # Automated pytest verification suite
+└── frontend/
+    ├── index.html
+    ├── package.json
+    ├── vite.config.js                     # Proxies /api to FastAPI :8000
+    └── src/
+        ├── App.jsx                        # Main 5-page console & state controller
+        ├── index.css                      # Industrial light workbench stylesheet
+        └── components/
+            ├── PhasePipeline.jsx          # 6-stage stepper & active fault alerts
+            ├── TaskDagPanel.jsx           # Interactive SVG dependency graph & table
+            ├── PowerChart.jsx             # Stacked dispatch chart & BESS SoC curve
+            ├── MicrogridPanel.jsx         # Feeder breaker table & asset gauges
+            ├── MicrogridSchematic.jsx     # Single-line substation bus SVG diagram
+            ├── PlanTracePage.jsx          # Plan & Tool Trace view
+            ├── GridForecastPage.jsx       # Grid & Forecast view
+            ├── SopRegulationsPage.jsx     # 2-column SOP search & citation explorer
+            └── EvaluationPage.jsx         # 5-scenario evaluation benchmark view
 ```
 
 ---
 
-## Setup & Local Run Instructions
+## API Endpoints
 
-### 1. Configure Environment (No API Keys Committed)
-```bash
-cd backend
-cp .env.example .env
-```
-Edit `backend/.env` and set your Groq API key (default model is `openai/gpt-oss-120b`). To use **any other model/provider**, either set `LLM_API_KEY`, `LLM_MODEL`, and optional `LLM_BASE_URL` in `backend/.env` or enter your API key + Model ID directly in the UI's **API Key** modal at runtime (or leave `USE_OFFLINE_SIMULATOR=true` for offline deterministic evaluation):
-```env
-GROQ_API_KEY=your_groq_api_key_here
-LLM_MODEL=openai/gpt-oss-120b
-# Optional for OpenAI / OpenRouter / Ollama / custom models:
-# LLM_API_KEY=your_provider_api_key
-# LLM_BASE_URL=https://api.openai.com/v1
-```
-
-### 2. Install & Start the Backend (FastAPI on `:8000`)
-```bash
-cd backend
-uv venv .venv --python 3.12   # or python3 -m venv .venv
-source .venv/bin/activate
-uv pip install -r requirements.txt   # or pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
-```
-
-### 3. Install & Start the Frontend (Vite on `:5173`)
-In a second terminal:
-```bash
-cd frontend
-npm install
-npm run dev
-```
-Open **http://localhost:5173** in your browser.
+| Method & Path | Purpose |
+| :--- | :--- |
+| `GET /api/health` | Backend health, active default model, key status, and indexed KB chunk count |
+| `GET /api/scada` | Current SQLite feeder allocations, breaker states, assets, telemetry, and audit log |
+| `POST /api/scada/inject/{scenario_key}` | Injects `HEATWAVE_41C`, `BESS2_FAULT`, `METER_CONFLICT`, `LOW_DIESEL`, `GRID_ISLANDED`, or `RESET` |
+| `GET /api/kb/docs` · `GET /api/kb/search` | Lists SOP documents and runs Hybrid BM25 + TF-IDF queries |
+| `POST /api/incidents` | Starts a new LangGraph triage session (accepts optional `X-Api-Key`, `X-Llm-Model`, `X-Llm-Base-Url`) |
+| `POST /api/incidents/{id}/clarify` | Submits answers to follow-up intake questions and resumes planning |
+| `POST /api/incidents/{id}/hitl` | Resumes the HITL `interrupt()` with `APPROVE`, `MODIFY`, or `REJECT` |
+| `POST /api/incidents/{id}/fault` | Injects a live fault mid-incident (`BESS2_FAULT`, `WEATHER_TIMEOUT`, etc.) to trigger replanning |
+| `GET /api/incidents/{id}/stream` | Server-Sent Events (SSE) stream for incident state updates |
+| `GET /api/reports/{filename}` | Downloads generated Switching Order `.pdf` or `.md` files |
+| `GET /api/eval/scenarios` · `POST /api/eval/run` | Lists and executes the 5-scenario evaluation suite |
 
 ---
 
-## Reproducing Demonstrations & Tests
+## Known Limitations & Scope Boundaries
 
-### Run Automated Tests (`pytest`)
-```bash
-cd backend
-.venv/bin/python -m pytest -v
-```
+- **Simulated Telemetry & Weather Feeds:** SCADA state is backed by local SQLite tables rather than live IEC 61850 / DNP3 field RTUs, and solar irradiance uses a deterministic parametric curve with injectable timeout simulation.
+- **Active-Power Linear Model:** The HiGHS LP optimizes active power (`kW`) and energy (`kWh`) balance; AC reactive power (`kVAR`), bus voltage angles, and line losses are out of scope.
+- **In-Memory Checkpointing:** LangGraph uses `MemorySaver`, so paused HITL threads persist for the lifetime of the FastAPI server process rather than across process restarts.
 
-### Generate the Technical Documentation PDF
-```bash
-cd backend
-.venv/bin/python -m app.eval.generate_technical_report
-```
-Output: `backend/reports/VoltGuard_Technical_Report.pdf`
+---
 
-### Live Demo Scenarios in the UI
-Use the **Demo Scenario Presets** in the left panel or click **Evaluation Lab** in the top bar:
-1. **Ambiguous Outage**: Shows missing-info detection and interactive clarifying questions.
-2. **41°C Heatwave Thermal Veto Loop**: Shows Pass 1 violating `[SOP-02 §2.1]` (520 kW T2 cap) -> Compliance **VETO** -> Commander DAG adaptation -> Pass 2 V2G-assisted compliant dispatch -> HITL Approve -> Switching Order PDF.
-3. **Weather API Timeout**: Check *"Simulate Weather/Solar API Timeout"* to watch `WEATHER_API_TIMEOUT` trigger `[SOP-05 §1.2]` conservative `-35% PV` fallback.
-4. **Conflicting SCADA Meters + HITL Modify**: Bus meter disagrees with smart meters by >10%; at the HITL Gate, toggle V2G / enter directives to watch live replanning.
-5. **Mid-Execution BESS-2 Fault**: Click **Trip BESS-2 Inverter** while at the HITL Gate to force immediate DAG rewiring around the dead battery bank.
+## Setup & Running Locally
+
+See [SETUP.md](SETUP.md) for prerequisites, `.env` and custom LLM setup, startup commands, automated tests, and walkthroughs for all five demonstrations.
