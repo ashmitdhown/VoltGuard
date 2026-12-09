@@ -4,6 +4,11 @@ VoltGuard is a multi-agent microgrid dispatch and load-triage application for co
 
 For installation, API key configuration, local startup, and demo reproduction steps, see [SETUP.md](SETUP.md).
 
+**Live deployment:** https://voltguard-96uj.onrender.com/
+**Source code:** https://github.com/ashmitdhown/VoltGuard
+
+> Note: the live deployment runs on Render's free tier, so it spins down after ~15 minutes of inactivity. The first request after idle can take 30–60 seconds to wake the service.
+
 ---
 
 ## Problem Scope

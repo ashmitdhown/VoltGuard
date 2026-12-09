@@ -153,6 +153,9 @@ Note: the sidebar's **Fault Simulation** buttons call `/api/scada/inject/{key}` 
 
 ## 6. Deployment
 
+**Live deployment (Render, free tier):** https://voltguard-96uj.onrender.com/
+**Source:** https://github.com/ashmitdhown/VoltGuard
+
 The backend (`app/main.py`) mounts the built frontend (`frontend/dist`) as static files at `/`, registered after every `/api/*` route — so one deployed web service serves the whole app on a single origin, and the frontend's existing relative `fetch("/api/...")` calls keep working unmodified (no CORS or separate-domain setup needed).
 
 ### Recommended: single service on Render (or Railway / Fly.io / any PaaS that runs a Python web process)

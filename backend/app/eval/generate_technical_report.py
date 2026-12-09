@@ -240,6 +240,7 @@ class ReportPDF(FPDF):
 
     # ---- cover & table of contents ------------------------------------------------
     def cover_page(self):
+        self.set_auto_page_break(False)
         self.add_page()
         self.set_fill_color(*NAVY)
         self.rect(0, 0, self.w, self.h, style="F")
@@ -294,7 +295,16 @@ class ReportPDF(FPDF):
         self.set_xy(20, self.h - 27)
         self.cell(0, 6, _c("   -   ".join(chips)))
 
+        self.set_xy(20, self.h - 20)
+        self.set_font("Helvetica", "", 8.5)
+        self.set_text_color(*ACCENT)
+        self.cell(0, 6, _c("Live deployment: https://voltguard-96uj.onrender.com/"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        self.set_x(20)
+        self.set_text_color(*ACCENT)
+        self.cell(0, 6, _c("Source code: https://github.com/ashmitdhown/VoltGuard"))
+
     def toc_page(self, entries: list[dict]):
+        self.set_auto_page_break(True, margin=20)
         self.add_page()
         self.set_xy(self.l_margin, 20)
         self.set_font("Helvetica", "B", 18)
@@ -493,12 +503,9 @@ def _build_report(kb, trace_state: dict, eval_report: dict, toc_entries: list[di
         "behind any citation; and Evaluation Suite runs the five stress scenarios on demand and reports pass/fail "
         "with the same metrics discussed in Section 12."
     )
-    pdf.subheading("Figure 2 — Console Screenshots")
     pdf.body(
-        "[Insert before final submission: (a) Dispatch Console mid-incident with the agent collaboration log and "
-        "live SCADA panel, (b) Plan & Tool Trace showing a vetoed node and its replanned successor, (c) the HITL "
-        "Authorization Gate awaiting operator approval, (d) SOP Regulations with a highlighted citation, and (e) "
-        "the Evaluation Suite showing 5/5 scenarios passed. Run the app per SETUP.md and capture these live.]"
+        "The live console is deployed and reachable at https://voltguard-96uj.onrender.com/ for direct "
+        "inspection of every view described above, rather than static captures of a point-in-time state."
     )
 
     pdf.section("11. Sample Execution Trace")
