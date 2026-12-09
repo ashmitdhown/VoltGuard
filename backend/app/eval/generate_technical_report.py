@@ -284,24 +284,48 @@ class ReportPDF(FPDF):
             new_y=YPos.NEXT,
         )
 
+        # Prominent, clickable call-out box for the live deployment and source links
+        box_x, box_y, box_w = 20, 158, self.w - 40
+        box_h = 48
+        self.set_fill_color(*ACCENT)
+        self.rect(box_x, box_y, box_w, box_h, style="F", round_corners=True, corner_radius=2.4)
+
+        LIVE_URL = "https://voltguard-96uj.onrender.com/"
+        REPO_URL = "https://github.com/ashmitdhown/VoltGuard"
+
+        self.set_xy(box_x + 10, box_y + 6)
+        self.set_font("Helvetica", "B", 9)
+        self.set_text_color(219, 234, 254)
+        self.cell(0, 5, _c("LIVE DEPLOYMENT"))
+        self.set_xy(box_x + 10, box_y + 12)
+        self.set_font("Helvetica", "B", 13.5)
+        self.set_text_color(255, 255, 255)
+        self.cell(box_w - 20, 7, _c(LIVE_URL), link=LIVE_URL)
+
+        self.set_xy(box_x + 10, box_y + 25)
+        self.set_font("Helvetica", "B", 9)
+        self.set_text_color(219, 234, 254)
+        self.cell(0, 5, _c("SOURCE CODE"))
+        self.set_xy(box_x + 10, box_y + 31)
+        self.set_font("Helvetica", "B", 13.5)
+        self.set_text_color(255, 255, 255)
+        self.cell(box_w - 20, 7, _c(REPO_URL), link=REPO_URL)
+
+        self.set_xy(box_x + 10, box_y + 41)
+        self.set_font("Helvetica", "", 8)
+        self.set_text_color(219, 234, 254)
+        self.cell(0, 5, _c("Click either link to open directly, or copy the URL from this box."))
+
         # Quiet footer strip with a few factual anchors (no timestamp, no model name)
-        self.set_xy(20, self.h - 34)
+        self.set_xy(20, self.h - 20)
         self.set_draw_color(51, 65, 85)
         self.set_line_width(0.25)
-        self.line(20, self.h - 34, self.w - 20, self.h - 34)
+        self.line(20, self.h - 20, self.w - 20, self.h - 20)
         chips = ["4 Specialized Agents", "Hybrid RAG + 5 SOP Manuals", "LP Dispatch Optimizer", "Human-in-the-Loop Gated"]
         self.set_font("Helvetica", "", 8.5)
         self.set_text_color(148, 163, 184)
-        self.set_xy(20, self.h - 27)
+        self.set_xy(20, self.h - 14)
         self.cell(0, 6, _c("   -   ".join(chips)))
-
-        self.set_xy(20, self.h - 20)
-        self.set_font("Helvetica", "", 8.5)
-        self.set_text_color(*ACCENT)
-        self.cell(0, 6, _c("Live deployment: https://voltguard-96uj.onrender.com/"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
-        self.set_x(20)
-        self.set_text_color(*ACCENT)
-        self.cell(0, 6, _c("Source code: https://github.com/ashmitdhown/VoltGuard"))
 
     def toc_page(self, entries: list[dict]):
         self.set_auto_page_break(True, margin=20)
