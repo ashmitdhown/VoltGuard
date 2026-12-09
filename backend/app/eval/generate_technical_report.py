@@ -253,6 +253,15 @@ class ReportPDF(FPDF):
         self.set_text_color(148, 163, 184)
         self.cell(0, 6, _c("TECHNICAL DOCUMENTATION & EVALUATION REPORT"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
+        self.set_xy(20, 46)
+        self.set_font("Helvetica", "B", 10.5)
+        self.set_text_color(255, 255, 255)
+        self.cell(0, 5.5, _c("Ashmit Dhown"), new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        self.set_x(20)
+        self.set_font("Helvetica", "", 9.5)
+        self.set_text_color(148, 163, 184)
+        self.cell(0, 5, _c("2023A7PS0205U"))
+
         self.set_xy(20, 70)
         self.set_font("Helvetica", "B", 34)
         self.set_text_color(255, 255, 255)
