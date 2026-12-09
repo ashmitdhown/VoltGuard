@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.agents.runner import get_session_manager
@@ -188,3 +189,14 @@ def list_eval_scenarios() -> dict[str, Any]:
 @app.post("/api/eval/run")
 def run_eval(force_offline: bool = True) -> dict[str, Any]:
     return run_evaluation_suite(force_offline=force_offline)
+
+
+# Serve the built React frontend (frontend/dist) from this same origin, so the
+# deployed app is a single service and the frontend's relative /api/* fetches
+# keep working unmodified. Mounted last so it never shadows the /api routes
+# above — Starlette matches routes in registration order. No-op locally when
+# the frontend hasn't been built (dist/ absent): `npm run dev` + the Vite
+# proxy keeps working for local development exactly as before.
+_FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+if _FRONTEND_DIST.exists():
+    app.mount("/", StaticFiles(directory=str(_FRONTEND_DIST), html=True), name="frontend")

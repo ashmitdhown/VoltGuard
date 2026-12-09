@@ -146,3 +146,39 @@ Open **http://localhost:5173/** and use the preset buttons in the **Dispatch Con
    - Run **41°C Thermal Veto** until it pauses at the HITL gate.
    - Click **Trip BESS-2 Inverter** under **Fault Simulation** in the left sidebar.
    - Observe the DAG adapt around the `FAULT` state on `BESS-2`, then open **Grid & Forecast** to inspect the updated single-line bus schematic and dispatch matrix.
+
+Note: the sidebar's **Fault Simulation** buttons call `/api/scada/inject/{key}` directly and mutate the live SQLite SCADA store immediately (check the asset's status tag in **Substation SCADA State**) — they work with or without an active incident. The header's red "Asset fault" banner, however, only lights up from an *incident's own* diagnostics, so injecting a fault with no incident running updates the SCADA panel but not that banner; the fault is still picked up correctly the next time you run a triage.
+
+---
+
+## 6. Deployment
+
+The backend (`app/main.py`) mounts the built frontend (`frontend/dist`) as static files at `/`, registered after every `/api/*` route — so one deployed web service serves the whole app on a single origin, and the frontend's existing relative `fetch("/api/...")` calls keep working unmodified (no CORS or separate-domain setup needed).
+
+### Recommended: single service on Render (or Railway / Fly.io / any PaaS that runs a Python web process)
+
+1. Push this repo to GitHub.
+2. Create a new **Web Service** from the repo on [Render](https://render.com) (or equivalent).
+3. **Build Command:**
+   ```bash
+   cd frontend && npm install && npm run build && cd ../backend && pip install -r requirements.txt
+   ```
+4. **Start Command:**
+   ```bash
+   cd backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+   ```
+5. **Environment variables** (Render → Environment tab): set `GROQ_API_KEY` (or `LLM_API_KEY` + `LLM_MODEL` + `LLM_BASE_URL` for another provider), matching `backend/.env.example`. Never commit `backend/.env` itself.
+6. Deploy. Render builds the frontend into `frontend/dist`, which `app.main` then serves at `/`, with the API live at the same origin under `/api/*`.
+
+SQLite (the SCADA store) and `backend/reports/` are on the service's local disk, which most free-tier PaaS plans reset on redeploy — fine for a demo/submission link; for persistence across deploys, attach a persistent disk/volume to `backend/data` and `backend/reports`, or swap SQLite for a managed Postgres instance later.
+
+### Alternative: split frontend/backend (two services)
+
+If you'd rather deploy them separately (e.g. frontend on Vercel/Netlify, backend on Render):
+1. Deploy `backend/` as its own web service (same start command as above, skip the frontend build step).
+2. Deploy `frontend/` as a static site build (`npm run build`, publish `dist/`).
+3. Because the frontend's `fetch` calls are relative (`/api/...`), they'll hit the *frontend's own* origin, not the backend — you'd need to either proxy `/api/*` from the frontend host to the backend URL (most static hosts support a rewrite/proxy rule), or change the frontend fetch calls to an absolute backend URL. The single-service path above avoids this entirely and is the simpler option for this project.
+
+### Running locally without deploying
+
+Just follow Sections 2–3 above (`uvicorn` + `npm run dev`) — no build or deployment needed for local use or grading via screen share/recording.
